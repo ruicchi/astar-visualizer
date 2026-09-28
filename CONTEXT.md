@@ -81,6 +81,10 @@ _Avoid_: MathHelpers, StatsUtils, AnalysisService
 The presentation adapters serializing benchmark telemetry and statistical summaries into structured CSV records, LaTeX `booktabs` tables, and Chapter 4 discussion Markdown summaries.
 _Avoid_: TableFormatters, Exporters, LatexGenerators
 
+**Benchmark Report**:
+The deep module encapsulating experiment results, summary statistical distributions, formatted publication artifacts, and polymorphic filesystem persistence behind a unified report interface.
+_Avoid_: BenchmarkReportBundle, ReportRecord, BenchmarkOutput, SuiteReport
+
 **Simulation Canvas**:
 The deep module (`SimulationCanvas`) consolidating grid terrain visualization, cell elevation and gradient display, search polyline geometry, kinematic actor posing, and pointer stroke event handlers behind a self-contained canvas seam.
 _Avoid_: ViewportHooks, CanvasStore, GridSelectors, TerrainGrid, ActorComponents
