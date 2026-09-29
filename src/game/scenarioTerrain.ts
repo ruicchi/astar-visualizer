@@ -5,6 +5,8 @@ import {
   VEHICLE_CONFIG,
   GRID_CONFIG,
 } from "../config/simulationConfig";
+import type { SimulationVisualizer } from "./simulationVisualizer";
+import { resolveMutationPreview } from "./cellDisplay";
 
 export interface TerrainSnapshot {
   wallNodes: Set<string>;
@@ -45,6 +47,12 @@ export interface StrokeResult {
   mutation?: CellMutation;
 }
 
+export interface StrokeTransactionSummary extends Array<string> {
+  modified: boolean;
+  wasActorMove: boolean;
+  modifiedCells: string[];
+}
+
 export interface ScenarioTerrainOptions {
   cols?: number;
   rows?: number;
@@ -54,6 +62,9 @@ export interface ScenarioTerrainOptions {
   initialTerrainFactors?: Map<string, number>;
   initialTerrainTypes?: Map<string, "dirt" | "water">;
   initialElevations?: Map<string, number>;
+  visualizer?: SimulationVisualizer | null;
+  cellSize?: number;
+  initialHeading?: Heading;
 }
 
 function parseCoordinates(key: string): [number, number] {
@@ -65,8 +76,8 @@ function parseCoordinates(key: string): [number, number] {
  * The deep ScenarioTerrain module.
  * Encapsulates persistent grid topology, obstacle boundaries, terrain friction factors,
  * elevation distributions, actor placements, transactional pointer drawing sessions,
+ * direct live visual preview coordination behind the SimulationVisualizer seam,
  * and atomic commit/rollback semantics across all grid layers.
- * Completely decoupled from visual rendering adapters.
  */
 export class ScenarioTerrain {
   private cols: number;
@@ -78,11 +89,19 @@ export class ScenarioTerrain {
   private robotNode: string;
   private destinationNode: string;
 
+  private visualizer: SimulationVisualizer | null = null;
+  private cellSize: number = GRID_CONFIG.defaultCellSize;
+  private robotHeading: Heading = VEHICLE_CONFIG.defaultHeading;
+  private lastContext: PaintContext | null = null;
+
   private strokeSession: ActiveStrokeSession | null = null;
 
   constructor(options: ScenarioTerrainOptions = {}) {
     this.cols = options.cols ?? GRID_CONFIG.defaultCols;
     this.rows = options.rows ?? GRID_CONFIG.defaultRows;
+    this.visualizer = options.visualizer ?? null;
+    this.cellSize = options.cellSize ?? GRID_CONFIG.defaultCellSize;
+    this.robotHeading = options.initialHeading ?? VEHICLE_CONFIG.defaultHeading;
 
     const defaultRobotCol = Math.floor(this.cols / 4);
     const defaultDestCol = Math.floor((this.cols / 4) * 3);
@@ -95,6 +114,23 @@ export class ScenarioTerrain {
     this.terrainTypes = new Map(options.initialTerrainTypes ?? []);
     this.elevations = new Map(options.initialElevations ?? []);
   }
+
+  public setVisualizer(visualizer: SimulationVisualizer | null): void {
+    this.visualizer = visualizer;
+  }
+
+  public getVisualizer(): SimulationVisualizer | null {
+    return this.visualizer;
+  }
+
+  public setCellSize(cellSize: number): void {
+    this.cellSize = cellSize;
+  }
+
+  public setRobotHeading(heading: Heading): void {
+    this.robotHeading = heading;
+  }
+
 
   // --- Snapshot and Query Interface ---
 
@@ -204,6 +240,7 @@ export class ScenarioTerrain {
   public setDimensions(
     cols: number,
     rows: number,
+    cellSize?: number,
   ): {
     clamped: boolean;
     clampedRobotR: number;
@@ -213,6 +250,9 @@ export class ScenarioTerrain {
   } {
     this.cols = cols;
     this.rows = rows;
+    if (cellSize !== undefined) {
+      this.cellSize = cellSize;
+    }
 
     const [startR, startC] = parseCoordinates(this.robotNode);
     const clampedRobotR = Math.min(Math.max(0, startR), rows - 1);
@@ -303,7 +343,7 @@ export class ScenarioTerrain {
     return changed;
   }
 
-  public clearAll(): Set<string> {
+  public clearAll(overrideVisualizer?: SimulationVisualizer | null): Set<string> {
     const keysToClean = new Set<string>([
       ...this.wallNodes,
       ...this.terrainFactors.keys(),
@@ -317,6 +357,9 @@ export class ScenarioTerrain {
     this.terrainFactors = new Map();
     this.terrainTypes = new Map();
     this.elevations = new Map();
+
+    const viz = overrideVisualizer !== undefined ? overrideVisualizer : this.visualizer;
+    viz?.clearAllCellPreviews(keysToClean);
 
     return keysToClean;
   }
@@ -336,7 +379,16 @@ export class ScenarioTerrain {
 
   // --- Transactional Pointer Strokes ---
 
-  public startStroke(key: string, context: PaintContext): StrokeResult {
+  public startStroke(
+    key: string,
+    context: PaintContext,
+    overrideVisualizer?: SimulationVisualizer | null,
+  ): StrokeResult {
+    this.lastContext = context;
+    if (context.cellSize) this.cellSize = context.cellSize;
+    if (context.robotHeading) this.robotHeading = context.robotHeading;
+    const viz = overrideVisualizer !== undefined ? overrideVisualizer : this.visualizer;
+
     const previousSnapshot: TerrainSnapshot = {
       wallNodes: new Set(this.wallNodes),
       terrainFactors: new Map(this.terrainFactors),
@@ -353,6 +405,16 @@ export class ScenarioTerrain {
         modifiedCells: new Set(),
         previousSnapshot,
       };
+      if (viz) {
+        const [r, c] = parseCoordinates(key);
+        viz.resetRobot(
+          c,
+          r,
+          context.robotHeading ?? this.robotHeading,
+          context.cellSize ?? this.cellSize,
+        );
+        viz.setDraggingActor?.("robot");
+      }
       return { modified: true, brush: "robot", cellKey: key };
     }
 
@@ -363,6 +425,11 @@ export class ScenarioTerrain {
         modifiedCells: new Set(),
         previousSnapshot,
       };
+      if (viz) {
+        const [r, c] = parseCoordinates(key);
+        viz.setDestinationPosition(c, r, context.cellSize ?? this.cellSize);
+        viz.setDraggingActor?.("destination");
+      }
       return { modified: true, brush: "destination", cellKey: key };
     }
 
@@ -397,6 +464,11 @@ export class ScenarioTerrain {
     };
 
     const applied = this.applyStrokeToCell(key);
+    if (applied.modified && viz && applied.mutation && applied.mutation.key) {
+      const preview = resolveMutationPreview(applied.mutation);
+      viz.previewCell(applied.mutation.key, preview.color, preview.isWall);
+    }
+
     return {
       modified: applied.modified,
       brush: context.activeBrush,
@@ -405,8 +477,12 @@ export class ScenarioTerrain {
     };
   }
 
-  public continueStroke(key: string): StrokeResult {
+  public continueStroke(
+    key: string,
+    overrideVisualizer?: SimulationVisualizer | null,
+  ): StrokeResult {
     if (!this.strokeSession) return { modified: false };
+    const viz = overrideVisualizer !== undefined ? overrideVisualizer : this.visualizer;
 
     const { brush } = this.strokeSession;
 
@@ -414,6 +490,15 @@ export class ScenarioTerrain {
       if (key !== this.destinationNode && !this.wallNodes.has(key)) {
         if (this.robotNode === key) return { modified: false };
         this.robotNode = key;
+        if (viz) {
+          const [r, c] = parseCoordinates(key);
+          viz.resetRobot(
+            c,
+            r,
+            this.lastContext?.robotHeading ?? this.robotHeading,
+            this.lastContext?.cellSize ?? this.cellSize,
+          );
+        }
         return { modified: true, brush: "robot", cellKey: key };
       }
       return { modified: false };
@@ -423,6 +508,10 @@ export class ScenarioTerrain {
       if (key !== this.robotNode && !this.wallNodes.has(key)) {
         if (this.destinationNode === key) return { modified: false };
         this.destinationNode = key;
+        if (viz) {
+          const [r, c] = parseCoordinates(key);
+          viz.setDestinationPosition(c, r, this.lastContext?.cellSize ?? this.cellSize);
+        }
         return { modified: true, brush: "destination", cellKey: key };
       }
       return { modified: false };
@@ -443,6 +532,11 @@ export class ScenarioTerrain {
     }
 
     const applied = this.applyStrokeToCell(key);
+    if (applied.modified && viz && applied.mutation && applied.mutation.key) {
+      const preview = resolveMutationPreview(applied.mutation);
+      viz.previewCell(applied.mutation.key, preview.color, preview.isWall);
+    }
+
     return {
       modified: applied.modified,
       brush,
@@ -451,21 +545,58 @@ export class ScenarioTerrain {
     };
   }
 
-  public commitStroke(): string[] | null {
-    if (!this.strokeSession) return null;
+  public commitStroke(overrideVisualizer?: SimulationVisualizer | null): StrokeTransactionSummary {
+    if (!this.strokeSession) {
+      const empty = [] as unknown as StrokeTransactionSummary;
+      Object.defineProperties(empty, {
+        modified: { value: false, enumerable: false, configurable: true },
+        wasActorMove: { value: false, enumerable: false, configurable: true },
+        modifiedCells: { value: [], enumerable: false, configurable: true },
+      });
+      return empty;
+    }
 
-    const modified = Array.from(this.strokeSession.modifiedCells);
+    const activeBrush = this.strokeSession.brush;
+    const wasActorMove = activeBrush === "robot" || activeBrush === "destination";
+    const modifiedCells = Array.from(this.strokeSession.modifiedCells);
+    const viz = overrideVisualizer !== undefined ? overrideVisualizer : this.visualizer;
+
+    if (viz) {
+      viz.setDraggingActor?.(null);
+      for (const key of modifiedCells) {
+        viz.clearCellPreview(key);
+      }
+    }
+
     this.strokeSession = null;
-    return modified;
+    const modified = modifiedCells.length > 0 || wasActorMove;
+
+    const result = [...modifiedCells] as unknown as StrokeTransactionSummary;
+    Object.defineProperties(result, {
+      modified: { value: modified, enumerable: false, configurable: true },
+      wasActorMove: { value: wasActorMove, enumerable: false, configurable: true },
+      modifiedCells: { value: modifiedCells, enumerable: false, configurable: true },
+    });
+    return result;
   }
 
-  public endStroke(): string[] | null {
-    return this.commitStroke();
+  public endStroke(overrideVisualizer?: SimulationVisualizer | null): StrokeTransactionSummary {
+    return this.commitStroke(overrideVisualizer);
   }
 
-  public abortStroke(): string[] | null {
-    if (!this.strokeSession) return null;
+  public abortStroke(overrideVisualizer?: SimulationVisualizer | null): StrokeTransactionSummary {
+    if (!this.strokeSession) {
+      const empty = [] as unknown as StrokeTransactionSummary;
+      Object.defineProperties(empty, {
+        modified: { value: false, enumerable: false, configurable: true },
+        wasActorMove: { value: false, enumerable: false, configurable: true },
+        modifiedCells: { value: [], enumerable: false, configurable: true },
+      });
+      return empty;
+    }
 
+    const activeBrush = this.strokeSession.brush;
+    const wasActorMove = activeBrush === "robot" || activeBrush === "destination";
     const snapshot = this.strokeSession.previousSnapshot;
 
     this.wallNodes = new Set(snapshot.wallNodes);
@@ -476,8 +607,31 @@ export class ScenarioTerrain {
     this.destinationNode = snapshot.destinationNode;
 
     const rolledBack = Array.from(this.strokeSession.modifiedCells);
+    const viz = overrideVisualizer !== undefined ? overrideVisualizer : this.visualizer;
+
+    if (viz) {
+      viz.setDraggingActor?.(null);
+      for (const key of rolledBack) {
+        viz.clearCellPreview(key, this.hasWall(key));
+      }
+      if (wasActorMove) {
+        const [robotR, robotC] = parseCoordinates(this.robotNode);
+        const [destR, destC] = parseCoordinates(this.destinationNode);
+        viz.resetRobot(robotC, robotR, this.robotHeading, this.cellSize);
+        viz.setDestinationPosition(destC, destR, this.cellSize);
+      }
+    }
+
     this.strokeSession = null;
-    return rolledBack;
+    const modified = rolledBack.length > 0 || wasActorMove;
+
+    const result = [...rolledBack] as unknown as StrokeTransactionSummary;
+    Object.defineProperties(result, {
+      modified: { value: modified, enumerable: false, configurable: true },
+      wasActorMove: { value: wasActorMove, enumerable: false, configurable: true },
+      modifiedCells: { value: rolledBack, enumerable: false, configurable: true },
+    });
+    return result;
   }
 
   // --- Internal Helpers ---

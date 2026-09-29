@@ -7,8 +7,15 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { Heading, BrushMode, AlgorithmType, EnergyBreakdown } from "../shared/types";
-import type { SimulationEngine, SimulationState } from "./simulationEngine";
+import type {
+  SimulationEngine,
+  SimulationState,
+  ScenarioDescriptor,
+  ScenarioKind,
+} from "./simulationEngine";
 import type { PlaybackStatus } from "./simulationPlayback";
+
+export type { ScenarioDescriptor, ScenarioKind };
 
 export interface SimulationPathMetrics {
   algorithm: string;
@@ -185,6 +192,7 @@ export function selectGridCanvas(s: SimulationState): GridCanvasState {
  */
 export interface SimulationControlsState {
   loadedScenarioName: string | null;
+  scenarioDescriptor: ScenarioDescriptor;
   isFixedDimensions: boolean;
   isLocked: boolean;
   isAnimating: boolean;
@@ -216,6 +224,7 @@ export interface SimulationControlsModel extends SimulationControlsState {
 export function selectSimulationControls(s: SimulationState): SimulationControlsState {
   return {
     loadedScenarioName: s.loadedScenarioName,
+    scenarioDescriptor: s.scenarioDescriptor,
     isFixedDimensions: s.isFixedDimensions,
     isLocked: s.isLocked,
     isAnimating: s.isAnimating,

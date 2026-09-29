@@ -575,5 +575,78 @@ describe("ScenarioTerrain (Deep Terrain Model)", () => {
 
     const committed = terrain.commitStroke();
     expect(committed).toEqual(["2-1"]);
+    expect(committed.modified).toBe(true);
+    expect(committed.wasActorMove).toBe(false);
+  });
+
+  it("coordinates live visualizer previews and actor dragging behind the visualizer seam", () => {
+    const previewedCells: { key: string; color: string; isWall?: boolean }[] = [];
+    const clearedCells: string[] = [];
+    let draggedActor: string | null = null;
+    let robotPos: { col: number; row: number } | null = null;
+    let destPos: { col: number; row: number } | null = null;
+
+    const mockVisualizer = {
+      renderSearchNode: () => {},
+      clearSearchVisuals: () => {},
+      bindActors: () => {},
+      unbindActors: () => {},
+      setRobotPosition: (col: number, row: number) => {
+        robotPos = { col, row };
+      },
+      setRobotHeading: () => {},
+      resetRobot: (col: number, row: number) => {
+        robotPos = { col, row };
+      },
+      setDestinationPosition: (col: number, row: number) => {
+        destPos = { col, row };
+      },
+      setDraggingActor: (actor: "robot" | "destination" | null) => {
+        draggedActor = actor;
+      },
+      previewCell: (key: string, color: string, isWall?: boolean) => {
+        previewedCells.push({ key, color, isWall });
+      },
+      clearCellPreview: (key: string) => {
+        clearedCells.push(key);
+      },
+      clearAllCellPreviews: (keys: Iterable<string>) => {
+        clearedCells.push(...keys);
+      },
+    };
+
+    const terrain = new ScenarioTerrain({
+      initialRobotNode: "0-0",
+      initialDestinationNode: "5-5",
+      visualizer: mockVisualizer,
+      cellSize: 20,
+    });
+
+    const context = createContext({ activeBrush: "wall" });
+
+    // 1. Paint wall stroke
+    terrain.startStroke("1-1", context);
+    expect(previewedCells.some((c) => c.key === "1-1" && c.isWall === true)).toBe(true);
+
+    terrain.continueStroke("1-2");
+    expect(previewedCells.some((c) => c.key === "1-2" && c.isWall === true)).toBe(true);
+
+    const summary = terrain.commitStroke();
+    expect(summary.modified).toBe(true);
+    expect(summary.wasActorMove).toBe(false);
+    expect(clearedCells).toContain("1-1");
+    expect(clearedCells).toContain("1-2");
+
+    // 2. Drag robot node
+    terrain.startStroke("0-0", context);
+    expect(draggedActor).toBe("robot");
+
+    terrain.continueStroke("0-1");
+    expect(robotPos).toEqual({ col: 1, row: 0 });
+
+    const moveSummary = terrain.commitStroke();
+    expect(moveSummary.modified).toBe(true);
+    expect(moveSummary.wasActorMove).toBe(true);
+    expect(draggedActor).toBeNull();
   });
 });

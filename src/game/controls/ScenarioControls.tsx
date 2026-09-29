@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   Box,
   Typography,
@@ -16,67 +15,46 @@ import { PROCEDURAL_CONFIG } from "../../config/simulationConfig";
 
 type ScenarioKey = "freeform" | ScenarioPresetId | "procedural";
 
-function resolveActiveScenarioKey(
-  isFixedDimensions: boolean,
-  loadedScenarioName: string | null,
-): ScenarioKey {
-  if (!isFixedDimensions || !loadedScenarioName) {
-    return "freeform";
-  }
-  if (loadedScenarioName.startsWith("Seed #")) {
-    return "procedural";
-  }
-  const preset = SCENARIO_PRESETS.find((p) => p.name === loadedScenarioName);
-  return preset ? preset.id : "freeform";
-}
-
 export function ScenarioControls() {
-  const { engine, isFixedDimensions, isLocked, loadedScenarioName } = useSimulationControls();
+  const { engine, isFixedDimensions, isLocked, scenarioDescriptor } = useSimulationControls();
 
-  const [seed, setSeed] = useState<number>(PROCEDURAL_CONFIG.seed.min);
+  const activeKey: ScenarioKey =
+    !isFixedDimensions || scenarioDescriptor.kind === "freeform"
+      ? "freeform"
+      : scenarioDescriptor.kind === "procedural"
+      ? "procedural"
+      : scenarioDescriptor.presetId ?? "freeform";
 
-  const activeKey: ScenarioKey = resolveActiveScenarioKey(isFixedDimensions, loadedScenarioName);
+  const activeSeed = scenarioDescriptor.seed ?? PROCEDURAL_CONFIG.seed.min;
 
   function handleSelectChange(e: SelectChangeEvent<ScenarioKey>) {
     const key = e.target.value as ScenarioKey;
     if (key === "freeform") {
       engine.resetToFreeform();
     } else if (key === "procedural") {
-      engine.loadProcedural(seed);
+      engine.loadProcedural();
     } else {
       engine.loadPreset(key);
     }
   }
 
   function handleSeedChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const nextSeed = Math.min(
-      PROCEDURAL_CONFIG.seed.max,
-      Math.max(
-        PROCEDURAL_CONFIG.seed.min,
-        parseInt(e.target.value, 10) || PROCEDURAL_CONFIG.seed.min,
-      ),
-    );
-    setSeed(nextSeed);
-    if (activeKey === "procedural") {
+    const parsed = parseInt(e.target.value, 10);
+    if (!Number.isNaN(parsed)) {
+      const nextSeed = Math.min(
+        PROCEDURAL_CONFIG.seed.max,
+        Math.max(PROCEDURAL_CONFIG.seed.min, parsed),
+      );
       engine.loadProcedural(nextSeed);
     }
   }
 
   function handleRandomSeed() {
-    const { min, max } = PROCEDURAL_CONFIG.seed;
-    const randomSeed = Math.floor(Math.random() * (max - min + 1)) + min;
-    setSeed(randomSeed);
-    engine.loadProcedural(randomSeed);
+    engine.loadRandomProcedural();
   }
 
   function handleReload() {
-    if (activeKey === "procedural") {
-      engine.loadProcedural(seed);
-    } else if (activeKey !== "freeform") {
-      engine.loadPreset(activeKey);
-    } else {
-      engine.resetToFreeform();
-    }
+    engine.reloadScenario();
   }
 
   return (
@@ -150,7 +128,7 @@ export function ScenarioControls() {
             size="small"
             label="Seed"
             type="number"
-            value={seed}
+            value={activeSeed}
             onChange={handleSeedChange}
             onPointerDown={(e) => e.stopPropagation()}
             slotProps={{

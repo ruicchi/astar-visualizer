@@ -4,6 +4,7 @@ import {
   ANIMATION_CONFIG,
   GRID_CONFIG,
   BRUSH_CONFIG,
+  PROCEDURAL_CONFIG,
 } from "../config/simulationConfig";
 import { evaluatePathSafety } from "../physics/terrainPhysics";
 import { findPath } from "../algorithms/astar";
@@ -14,8 +15,7 @@ import {
   type ScenarioPresetId,
   type ScenarioPresetDescriptor,
 } from "../data";
-import { ScenarioTerrain, type PaintContext, type CellMutation } from "./scenarioTerrain";
-import { resolveMutationPreview } from "./cellDisplay";
+import { ScenarioTerrain, type PaintContext } from "./scenarioTerrain";
 import {
   SimulationPlayback,
   compileSearchTimeline,
@@ -44,6 +44,15 @@ const ALGO_CONFIGS: Record<AlgorithmType, { name: string; theme: "manhattan" | "
   chebyshev: { name: "Chebyshev", theme: "energy" },
 };
 
+export type ScenarioKind = "freeform" | "preset" | "procedural" | "custom";
+
+export interface ScenarioDescriptor {
+  kind: ScenarioKind;
+  name: string | null;
+  presetId: ScenarioPresetId | null;
+  seed: number | null;
+}
+
 export interface SimulationState {
   // Dimensions
   cols: number;
@@ -51,6 +60,7 @@ export interface SimulationState {
   cellSize: number;
   isFixedDimensions: boolean;
   loadedScenarioName: string | null;
+  scenarioDescriptor: ScenarioDescriptor;
 
   // Grid / Scenario Terrain State
   wallNodes: Set<string>;
@@ -123,7 +133,6 @@ export interface SimulationEngineOptions {
  * The deep SimulationEngine module.
  * Encapsulates:
  * - Scenario terrain state (walls, friction, elevation, robot/dest nodes)
- * - Transient pointer drawing strokes & atomic commit semantics
  * - Pathfinding execution, telemetry calculation, and staggered animation sequencing
  * - Kinematic robot walking playback with slope safety / tip-over detection
  * - Direct DOM visual styling adapters & headless lifecycle timers
@@ -134,6 +143,14 @@ export class SimulationEngine {
   private cellSize: number;
   private isFixedDimensions: boolean = false;
   private loadedScenarioName: string | null = null;
+  private scenarioDescriptor: ScenarioDescriptor = {
+    kind: "freeform",
+    name: null,
+    presetId: null,
+    seed: null,
+  };
+  private proceduralSeed: number = PROCEDURAL_CONFIG.seed.min;
+  private lastCustomScenario: { scenario: Scenario; name?: string } | null = null;
   private defaultMaxTraversableSlope: number;
   private maxTraversableSlope: number;
   private initialScenarioHeading: Heading = VEHICLE_CONFIG.defaultHeading;
@@ -205,6 +222,9 @@ export class SimulationEngine {
       initialTerrainFactors: options.initialTerrainFactors,
       initialTerrainTypes: options.initialTerrainTypes,
       initialElevations: options.initialElevations,
+      visualizer: this.visualizer,
+      cellSize: this.cellSize,
+      initialHeading: this.initialHeading,
     });
     this.defaultMaxTraversableSlope =
       options.initialMaxTraversableSlope ?? VEHICLE_CONFIG.maxTraversableSlope;
@@ -237,6 +257,7 @@ export class SimulationEngine {
       cellSize: this.cellSize,
       isFixedDimensions: this.isFixedDimensions,
       loadedScenarioName: this.loadedScenarioName,
+      scenarioDescriptor: { ...this.scenarioDescriptor },
       wallNodes: terrainSnapshot.wallNodes,
       terrainFactors: terrainSnapshot.terrainFactors,
       terrainTypes: terrainSnapshot.terrainTypes,
@@ -279,6 +300,14 @@ export class SimulationEngine {
     for (const listener of this.listeners) {
       listener();
     }
+  }
+
+  public getScenarioDescriptor(): ScenarioDescriptor {
+    return { ...this.scenarioDescriptor };
+  }
+
+  public getProceduralSeed(): number {
+    return this.proceduralSeed;
   }
 
   // --- Dimension & Viewport Management ---
@@ -508,6 +537,10 @@ export class SimulationEngine {
     };
   }
 
+  public getTerrain(): ScenarioTerrain {
+    return this.terrain;
+  }
+
   public isPainting(): boolean {
     return this.terrain.isSessionActive();
   }
@@ -520,57 +553,17 @@ export class SimulationEngine {
     }
 
     const context = this.getPaintContext();
-    const result = this.terrain.startStroke(key, context);
-    if (result.modified) {
-      if (result.brush === "robot") {
-        const [r, c] = key.split("-").map(Number);
-        this.visualizer.resetRobot(c, r, this.robotHeading, this.cellSize);
-        this.visualizer.setDraggingActor?.("robot");
-      } else if (result.brush === "destination") {
-        const [r, c] = key.split("-").map(Number);
-        this.visualizer.setDestinationPosition(c, r, this.cellSize);
-        this.visualizer.setDraggingActor?.("destination");
-      } else if (result.mutation && result.cellKey) {
-        const preview = resolveMutationPreview(result.mutation);
-        this.visualizer.previewCell(result.cellKey, preview.color, preview.isWall);
-      }
-    }
+    this.terrain.startStroke(key, context);
   }
 
   public continuePaint(key: string): void {
     if (!this.terrain.isSessionActive()) return;
-
-    const result = this.terrain.continueStroke(key);
-    if (result.modified) {
-      if (result.brush === "robot") {
-        const [r, c] = key.split("-").map(Number);
-        this.visualizer.resetRobot(c, r, this.robotHeading, this.cellSize);
-      } else if (result.brush === "destination") {
-        const [r, c] = key.split("-").map(Number);
-        this.visualizer.setDestinationPosition(c, r, this.cellSize);
-      } else if (result.mutation && result.cellKey) {
-        const preview = resolveMutationPreview(result.mutation);
-        this.visualizer.previewCell(result.cellKey, preview.color, preview.isWall);
-      }
-    }
+    this.terrain.continueStroke(key);
   }
 
   public endPaint(): void {
-    const activeBrush = this.terrain.getActiveStrokeBrush();
-    const wasActorMove = activeBrush === "robot" || activeBrush === "destination";
-    this.visualizer.setDraggingActor?.(null);
-
-    const modifiedCells = this.terrain.commitStroke();
-    if (modifiedCells && modifiedCells.length > 0) {
-      for (const key of modifiedCells) {
-        this.visualizer.clearCellPreview(key);
-      }
-      if (this.isPathVisible) {
-        this.solveInstantly(this.selectedAlgo);
-      } else {
-        this.notify();
-      }
-    } else if (wasActorMove) {
+    const summary = this.terrain.commitStroke();
+    if (summary && summary.modified) {
       if (this.isPathVisible) {
         this.solveInstantly(this.selectedAlgo);
       } else {
@@ -580,22 +573,8 @@ export class SimulationEngine {
   }
 
   public abortPaint(): void {
-    const activeBrush = this.terrain.getActiveStrokeBrush();
-    const wasActorMove = activeBrush === "robot" || activeBrush === "destination";
-    this.visualizer.setDraggingActor?.(null);
-
-    const rolledBack = this.terrain.abortStroke();
-    if (rolledBack && rolledBack.length > 0) {
-      for (const key of rolledBack) {
-        this.visualizer.clearCellPreview(key, this.terrain.hasWall(key));
-      }
-      if (this.isPathVisible) {
-        this.solveInstantly(this.selectedAlgo);
-      } else {
-        this.notify();
-      }
-    } else if (wasActorMove) {
-      this.resetActorsVisuals();
+    const summary = this.terrain.abortStroke();
+    if (summary && summary.modified) {
       if (this.isPathVisible) {
         this.solveInstantly(this.selectedAlgo);
       } else {
@@ -605,8 +584,7 @@ export class SimulationEngine {
   }
 
   public clearWalls(): void {
-    const keysToClean = this.terrain.clearAll();
-    this.visualizer.clearAllCellPreviews(keysToClean);
+    this.terrain.clearAll();
     this.notify();
   }
 
@@ -884,44 +862,136 @@ export class SimulationEngine {
   public loadPreset(presetId: ScenarioPresetId, options?: { instantSolve?: boolean }): void {
     const preset = getScenarioPreset(presetId);
     if (!preset) return;
+    this.scenarioDescriptor = {
+      kind: "preset",
+      name: preset.name,
+      presetId,
+      seed: null,
+    };
     this.loadScenario(preset.scenario, {
       name: preset.name,
+      presetId,
       instantSolve: options?.instantSolve ?? true,
     });
   }
 
   public loadProcedural(
-    seed: number,
+    seed?: number,
     options?: { instantSolve?: boolean; rows?: number; cols?: number },
   ): void {
+    const effectiveSeed =
+      seed !== undefined
+        ? Math.min(PROCEDURAL_CONFIG.seed.max, Math.max(PROCEDURAL_CONFIG.seed.min, seed))
+        : this.proceduralSeed;
+    this.proceduralSeed = effectiveSeed;
     const scenario = generateProceduralScenario({
-      seed,
+      seed: effectiveSeed,
       rows: options?.rows ?? 25,
       cols: options?.cols ?? 25,
       numHills: 3,
       numMudPatches: 3,
       obstacleDensity: 0.08,
     });
+    this.scenarioDescriptor = {
+      kind: "procedural",
+      name: `Seed #${effectiveSeed}`,
+      presetId: null,
+      seed: effectiveSeed,
+    };
     this.loadScenario(scenario, {
-      name: `Seed #${seed}`,
+      name: `Seed #${effectiveSeed}`,
+      seed: effectiveSeed,
       instantSolve: options?.instantSolve ?? true,
     });
+  }
+
+  public loadRandomProcedural(
+    options?: { instantSolve?: boolean; rows?: number; cols?: number },
+  ): number {
+    const { min, max } = PROCEDURAL_CONFIG.seed;
+    const randomSeed = Math.floor(Math.random() * (max - min + 1)) + min;
+    this.loadProcedural(randomSeed, options);
+    return randomSeed;
+  }
+
+  public reloadScenario(): void {
+    if (this.scenarioDescriptor.kind === "procedural") {
+      this.loadProcedural(this.scenarioDescriptor.seed ?? this.proceduralSeed);
+    } else if (this.scenarioDescriptor.kind === "preset" && this.scenarioDescriptor.presetId) {
+      this.loadPreset(this.scenarioDescriptor.presetId);
+    } else if (this.scenarioDescriptor.kind === "custom" && this.lastCustomScenario) {
+      this.loadScenario(this.lastCustomScenario.scenario, {
+        name: this.lastCustomScenario.name,
+      });
+    } else {
+      this.resetToFreeform();
+    }
   }
 
   public loadScenario(
     scenario: Scenario,
     options: {
       name?: string;
+      presetId?: ScenarioPresetId;
+      seed?: number;
       instantSolve?: boolean;
     } = {},
   ): void {
-    const { name = "Test Scenario", instantSolve = true } = options;
+    const { name = "Test Scenario", presetId, seed, instantSolve = true } = options;
 
     this.clearTimers();
     this.visualizer.clearSearchVisuals();
 
     this.isFixedDimensions = true;
     this.loadedScenarioName = name;
+
+    if (presetId) {
+      this.scenarioDescriptor = {
+        kind: "preset",
+        name,
+        presetId,
+        seed: null,
+      };
+    } else if (seed !== undefined) {
+      this.scenarioDescriptor = {
+        kind: "procedural",
+        name,
+        presetId: null,
+        seed,
+      };
+      this.proceduralSeed = seed;
+    } else {
+      const matchingPreset = SCENARIO_PRESETS.find(
+        (p) => p.name === name || p.scenario === scenario,
+      );
+      if (matchingPreset) {
+        this.scenarioDescriptor = {
+          kind: "preset",
+          name,
+          presetId: matchingPreset.id,
+          seed: null,
+        };
+      } else if (name.startsWith("Seed #")) {
+        const parsedSeed = parseInt(name.slice(6), 10);
+        const resolvedSeed = Number.isNaN(parsedSeed) ? this.proceduralSeed : parsedSeed;
+        this.proceduralSeed = resolvedSeed;
+        this.scenarioDescriptor = {
+          kind: "procedural",
+          name,
+          presetId: null,
+          seed: resolvedSeed,
+        };
+      } else {
+        this.scenarioDescriptor = {
+          kind: "custom",
+          name,
+          presetId: null,
+          seed: null,
+        };
+        this.lastCustomScenario = { scenario, name };
+      }
+    }
+
     this.cols = scenario.cols ?? 25;
     this.rows = scenario.rows ?? 25;
 
@@ -961,6 +1031,13 @@ export class SimulationEngine {
   public resetToFreeform(cols?: number, rows?: number, cellSize?: number): void {
     this.isFixedDimensions = false;
     this.loadedScenarioName = null;
+    this.scenarioDescriptor = {
+      kind: "freeform",
+      name: null,
+      presetId: null,
+      seed: null,
+    };
+    this.lastCustomScenario = null;
     this.maxTraversableSlope = this.defaultMaxTraversableSlope;
     this.initialScenarioHeading = VEHICLE_CONFIG.defaultHeading;
     this.robotHeading = this.initialHeading;

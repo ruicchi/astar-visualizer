@@ -22,13 +22,19 @@ describe("SimulationHud - resolveHudLayout", () => {
 
     // Manual panel positioned adjacent to controls
     expect(layout.manual.width).toBe(UI_CONFIG.panelWidth.manual);
-    expect(layout.manual.initialPosition).toEqual({ x: 235, y: 20 });
+    expect(layout.manual.initialPosition).toEqual({
+      x: UI_CONFIG.initialPosition.x + 235,
+      y: 20,
+    });
 
     // Metrics modal
     expect(layout.metrics.width).toBe(UI_CONFIG.panelWidth.metrics);
     expect(layout.metrics.zIndex).toBe(UI_CONFIG.zIndex.modal);
     expect(layout.metrics.elevation).toBe(UI_CONFIG.elevation.modal);
-    expect(layout.metrics.initialPosition).toEqual({ x: 240, y: 240 });
+    expect(layout.metrics.initialPosition).toEqual({
+      x: UI_CONFIG.initialPosition.x + 235,
+      y: UI_CONFIG.initialPosition.y + 225,
+    });
   });
 
   it("computes mobile layout coordinates correctly", () => {
@@ -47,7 +53,10 @@ describe("SimulationHud - resolveHudLayout", () => {
     expect(layout.metrics.width).toBe(UI_CONFIG.panelWidth.metricsMobile);
     expect(layout.metrics.zIndex).toBe(UI_CONFIG.zIndex.modal);
     expect(layout.metrics.elevation).toBe(UI_CONFIG.elevation.modal);
-    expect(layout.metrics.initialPosition).toEqual({ x: 20, y: 240 });
+    expect(layout.metrics.initialPosition).toEqual({
+      x: UI_CONFIG.initialPosition.x,
+      y: UI_CONFIG.initialPosition.y + 225,
+    });
   });
 
   it("computes tiny screen layout coordinates correctly", () => {
